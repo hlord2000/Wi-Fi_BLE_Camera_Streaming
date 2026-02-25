@@ -1,0 +1,2 @@
+1fffdfb80916f7b5478ce47a4b4aeae0d6a1c6ed992784c3de8786ce453171c8  firmware/Wi-Fi_BLE_Camera_Streaming_nrf54lm20dk_nrf7002eb2.hex
+f85c79f735a324ce167217025ad89963ac4c7464882043bc8c55c67bf70dfe5e  linux/ble_camera_imgui
