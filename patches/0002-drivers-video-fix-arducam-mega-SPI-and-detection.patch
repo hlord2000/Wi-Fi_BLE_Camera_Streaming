@@ -1,0 +1,308 @@
+From 124e2bb214ffa2d858e91970c2e43709cbf92588 Mon Sep 17 00:00:00 2001
+From: hlord2000 <kellyhlord@gmail.com>
+Date: Tue, 24 Feb 2026 10:40:02 -0500
+Subject: [PATCH] drivers: video: fix arducam mega SPI and detection
+
+---
+ drivers/video/arducam_mega.c | 157 +++++++++--------------------------
+ 1 file changed, 41 insertions(+), 116 deletions(-)
+
+diff --git a/drivers/video/arducam_mega.c b/drivers/video/arducam_mega.c
+index e790d88b037..473dd83db90 100644
+--- a/drivers/video/arducam_mega.c
++++ b/drivers/video/arducam_mega.c
+@@ -11,6 +11,7 @@
+ #include <zephyr/device.h>
+ #include <zephyr/drivers/video.h>
+ #include <zephyr/drivers/spi.h>
++#include <string.h>
+ 
+ #include <zephyr/logging/log.h>
+ LOG_MODULE_REGISTER(mega_camera);
+@@ -573,7 +574,8 @@ static int arducam_mega_check_connection(const struct device *dev)
+ 	ret |= arducam_mega_await_bus_idle(&cfg->bus, 255);
+ 	cam_id = arducam_mega_read_reg(&cfg->bus, CAM_REG_SENSOR_ID);
+ 
+-	if (!(cam_id & 0x87)) {
++	if (cam_id != ARDUCAM_SENSOR_5MP_1 && cam_id != ARDUCAM_SENSOR_3MP_1 &&
++	    cam_id != ARDUCAM_SENSOR_5MP_2 && cam_id != ARDUCAM_SENSOR_3MP_2) {
+ 		LOG_ERR("arducam mega not detected, 0x%x\n", cam_id);
+ 		return -ENODEV;
+ 	}
+@@ -609,7 +611,6 @@ static int arducam_mega_check_connection(const struct device *dev)
+ 		fmts[26] = (struct video_format_cap)ARDUCAM_MEGA_VIDEO_FORMAT_CAP(
+ 			2592, 1936, VIDEO_PIX_FMT_YUYV);
+ 		support_resolution[8] = MEGA_RESOLUTION_WQXGA2;
+-		break;
+ 		drv_data->info = &mega_infos[0];
+ 		break;
+ 	case ARDUCAM_SENSOR_3MP_2: /* 3MP-2 */
+@@ -620,7 +621,6 @@ static int arducam_mega_check_connection(const struct device *dev)
+ 		fmts[26] = (struct video_format_cap)ARDUCAM_MEGA_VIDEO_FORMAT_CAP(
+ 			2048, 1536, VIDEO_PIX_FMT_YUYV);
+ 		support_resolution[8] = MEGA_RESOLUTION_QXGA;
+-		break;
+ 		drv_data->info = &mega_infos[1];
+ 		break;
+ 	default:
+@@ -631,14 +631,17 @@ static int arducam_mega_check_connection(const struct device *dev)
+ 	return ret;
+ }
+ 
+-static int arducam_mega_set_fmt(const struct device *dev, enum video_endpoint_id ep,
+-				struct video_format *fmt)
++static int arducam_mega_set_fmt(const struct device *dev, struct video_format *fmt)
+ {
+ 	struct arducam_mega_data *drv_data = dev->data;
+ 	uint16_t width, height;
+ 	int ret = 0;
+ 	int i = 0;
+ 
++	if (fmt->type != VIDEO_BUF_TYPE_OUTPUT) {
++		return -EINVAL;
++	}
++
+ 	/* We only support RGB565, JPEG, and YUYV pixel formats */
+ 	if (fmt->pixelformat != VIDEO_PIX_FMT_RGB565 && fmt->pixelformat != VIDEO_PIX_FMT_JPEG &&
+ 	    fmt->pixelformat != VIDEO_PIX_FMT_YUYV) {
+@@ -665,6 +668,7 @@ static int arducam_mega_set_fmt(const struct device *dev, enum video_endpoint_id
+ 				dev, support_resolution[i % SUPPORT_RESOLUTION_NUM]);
+ 			if (!ret) {
+ 				drv_data->fmt = *fmt;
++				drv_data->fmt.type = VIDEO_BUF_TYPE_OUTPUT;
+ 				drv_data->fmt.pitch = drv_data->fmt.width * 2;
+ 			}
+ 			return ret;
+@@ -676,12 +680,12 @@ static int arducam_mega_set_fmt(const struct device *dev, enum video_endpoint_id
+ 	return -ENOTSUP;
+ }
+ 
+-static int arducam_mega_get_fmt(const struct device *dev, enum video_endpoint_id ep,
+-				struct video_format *fmt)
++static int arducam_mega_get_fmt(const struct device *dev, struct video_format *fmt)
+ {
+ 	struct arducam_mega_data *drv_data = dev->data;
+ 
+ 	*fmt = drv_data->fmt;
++	fmt->type = VIDEO_BUF_TYPE_OUTPUT;
+ 
+ 	return 0;
+ }
+@@ -720,11 +724,22 @@ static int arducam_mega_stream_stop(const struct device *dev)
+ 	return 0;
+ }
+ 
+-static int arducam_mega_flush(const struct device *dev, enum video_endpoint_id ep, bool cancel)
++static int arducam_mega_set_stream(const struct device *dev, bool enable, enum video_buf_type type)
++{
++	if (type != VIDEO_BUF_TYPE_OUTPUT) {
++		return -EINVAL;
++	}
++
++	return enable ? arducam_mega_stream_start(dev) : arducam_mega_stream_stop(dev);
++}
++
++static int arducam_mega_flush(const struct device *dev, bool cancel)
+ {
+ 	struct arducam_mega_data *drv_data = dev->data;
+ 	struct video_buffer *vbuf;
+ 
++	ARG_UNUSED(cancel);
++
+ 	/* Clear fifo cache */
+ 	while (!k_fifo_is_empty(&drv_data->fifo_out)) {
+ 		vbuf = k_fifo_get(&drv_data->fifo_out, K_USEC(10));
+@@ -823,26 +838,22 @@ static void __buffer_work(struct k_work *work)
+ 
+ 	arducam_mega_fifo_read(drv_data->dev, vbuf);
+ 
+-	if (drv_data->fifo_length == 0) {
+-		vbuf->flags = VIDEO_BUF_EOF;
+-	} else {
+-		vbuf->flags = VIDEO_BUF_FRAG;
++	if (drv_data->fifo_length != 0) {
+ 		k_work_submit_to_queue(&ac_work_q, &drv_data->buf_work);
+ 	}
+ 
+ 	vbuf->timestamp = f_timestamp;
+-	vbuf->bytesframe = f_length;
++	vbuf->line_offset = 0;
+ 	k_fifo_put(&drv_data->fifo_out, vbuf);
+ 
+ 	k_yield();
+ }
+ 
+-static int arducam_mega_enqueue(const struct device *dev, enum video_endpoint_id ep,
+-				struct video_buffer *vbuf)
++static int arducam_mega_enqueue(const struct device *dev, struct video_buffer *vbuf)
+ {
+ 	struct arducam_mega_data *data = dev->data;
+ 
+-	if (ep != VIDEO_EP_OUT) {
++	if (vbuf->type != VIDEO_BUF_TYPE_OUTPUT) {
+ 		return -EINVAL;
+ 	}
+ 	k_fifo_put(&data->fifo_in, vbuf);
+@@ -852,124 +863,38 @@ static int arducam_mega_enqueue(const struct device *dev, enum video_endpoint_id
+ 	return 0;
+ }
+ 
+-static int arducam_mega_dequeue(const struct device *dev, enum video_endpoint_id ep,
+-				struct video_buffer **vbuf, k_timeout_t timeout)
++static int arducam_mega_dequeue(const struct device *dev, struct video_buffer **vbuf,
++				k_timeout_t timeout)
+ {
+ 	struct arducam_mega_data *data = dev->data;
+ 
+-	if (ep != VIDEO_EP_OUT) {
+-		return -EINVAL;
+-	}
+-
+ 	*vbuf = k_fifo_get(&data->fifo_out, timeout);
+ 
+-	LOG_DBG("dequeue buffer %p", (*vbuf)->buffer);
+-
+ 	if (*vbuf == NULL) {
+ 		return -EAGAIN;
+ 	}
++	LOG_DBG("dequeue buffer %p", (*vbuf)->buffer);
+ 
+ 	return 0;
+ }
+ 
+-static int arducam_mega_get_caps(const struct device *dev, enum video_endpoint_id ep,
+-				 struct video_caps *caps)
++static int arducam_mega_get_caps(const struct device *dev, struct video_caps *caps)
+ {
++	ARG_UNUSED(dev);
++	caps->type = VIDEO_BUF_TYPE_OUTPUT;
+ 	caps->format_caps = fmts;
++	caps->min_vbuf_count = 1;
++	caps->min_line_count = 1;
++	caps->max_line_count = LINE_COUNT_HEIGHT;
+ 	return 0;
+ }
+ 
+-static int arducam_mega_set_ctrl(const struct device *dev, unsigned int cid, void *value)
+-{
+-	int ret = 0;
+-
+-	switch (cid) {
+-	case VIDEO_CID_CAMERA_EXPOSURE_AUTO:
+-		ret |= arducam_mega_set_exposure_enable(dev, *(uint8_t *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_EXPOSURE:
+-		ret |= arducam_mega_set_exposure(dev, *(uint32_t *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_GAIN_AUTO:
+-		ret |= arducam_mega_set_gain_enable(dev, *(uint8_t *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_GAIN:
+-		ret |= arducam_mega_set_gain(dev, *(uint16_t *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_BRIGHTNESS:
+-		ret |= arducam_mega_set_brightness(dev, *(enum MEGA_BRIGHTNESS_LEVEL *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_SATURATION:
+-		ret |= arducam_mega_set_saturation(dev, *(enum MEGA_SATURATION_LEVEL *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_WHITE_BAL_AUTO:
+-		ret |= arducam_mega_set_white_bal_enable(dev, *(uint8_t *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_WHITE_BAL:
+-		ret |= arducam_mega_set_white_bal(dev, *(enum MEGA_WHITE_BALANCE *)value);
+-		break;
+-	case VIDEO_CID_CAMERA_CONTRAST:
+-		ret |= arducam_mega_set_contrast(dev, *(enum MEGA_CONTRAST_LEVEL *)value);
+-		break;
+-	case VIDEO_CID_JPEG_COMPRESSION_QUALITY:
+-		ret |= arducam_mega_set_JPEG_quality(dev, *(enum MEGA_IMAGE_QUALITY *)value);
+-		break;
+-	case VIDEO_CID_ARDUCAM_EV:
+-		ret |= arducam_mega_set_EV(dev, *(enum MEGA_EV_LEVEL *)value);
+-		break;
+-	case VIDEO_CID_ARDUCAM_SHARPNESS:
+-		ret |= arducam_mega_set_sharpness(dev, *(enum MEGA_SHARPNESS_LEVEL *)value);
+-		break;
+-	case VIDEO_CID_ARDUCAM_COLOR_FX:
+-		ret |= arducam_mega_set_special_effects(dev, *(enum MEGA_COLOR_FX *)value);
+-		break;
+-	case VIDEO_CID_ARDUCAM_RESET:
+-		ret |= arducam_mega_soft_reset(dev);
+-		ret |= arducam_mega_check_connection(dev);
+-		break;
+-	case VIDEO_CID_ARDUCAM_LOWPOWER:
+-		ret |= arducam_mega_set_lowpower_enable(dev, *(uint8_t *)value);
+-		break;
+-	default:
+-		return -ENOTSUP;
+-	}
+-
+-	return ret;
+-}
+-
+-int arducam_mega_get_info(const struct device *dev, struct arducam_mega_info *info)
+-{
+-	struct arducam_mega_data *drv_data = dev->data;
+-
+-	*info = (*drv_data->info);
+-
+-	return 0;
+-}
+-
+-static int arducam_mega_get_ctrl(const struct device *dev, unsigned int cid, void *value)
+-{
+-	int ret = 0;
+-
+-	switch (cid) {
+-	case VIDEO_CID_ARDUCAM_INFO:
+-		ret |= arducam_mega_get_info(dev, (struct arducam_mega_info *)value);
+-		break;
+-	default:
+-		return -ENOTSUP;
+-	}
+-
+-	return ret;
+-}
+-
+-static const struct video_driver_api arducam_mega_driver_api = {
++static DEVICE_API(video, arducam_mega_driver_api) = {
+ 	.set_format = arducam_mega_set_fmt,
+ 	.get_format = arducam_mega_get_fmt,
+-	.stream_start = arducam_mega_stream_start,
+-	.stream_stop = arducam_mega_stream_stop,
++	.set_stream = arducam_mega_set_stream,
+ 	.get_caps = arducam_mega_get_caps,
+ 	.flush = arducam_mega_flush,
+-	.set_ctrl = arducam_mega_set_ctrl,
+-	.get_ctrl = arducam_mega_get_ctrl,
+ 	.enqueue = arducam_mega_enqueue,
+ 	.dequeue = arducam_mega_dequeue,
+ };
+@@ -1017,11 +942,12 @@ static int arducam_mega_init(const struct device *dev)
+ 		drv_data->ver.day, drv_data->ver.version);
+ 
+ 	/* set default/init format 96x96 RGB565 */
++	fmt.type = VIDEO_BUF_TYPE_OUTPUT;
+ 	fmt.pixelformat = VIDEO_PIX_FMT_RGB565;
+ 	fmt.width = 96;
+ 	fmt.height = 96;
+ 	fmt.pitch = 96 * 2;
+-	ret = arducam_mega_set_fmt(dev, VIDEO_EP_OUT, &fmt);
++	ret = arducam_mega_set_fmt(dev, &fmt);
+ 	if (ret) {
+ 		LOG_ERR("Unable to configure default format");
+ 		return -EIO;
+@@ -1034,8 +960,7 @@ static int arducam_mega_init(const struct device *dev)
+ 	static const struct arducam_mega_config arducam_mega_cfg_##inst = {                        \
+ 		.bus = SPI_DT_SPEC_INST_GET(inst,                                                  \
+ 					    SPI_OP_MODE_MASTER | SPI_WORD_SET(8) |                 \
+-						    SPI_CS_ACTIVE_HIGH | SPI_LINES_SINGLE |        \
+-						    SPI_LOCK_ON,                                   \
++						    SPI_LINES_SINGLE,                              \
+ 					    0),                                                    \
+ 	};                                                                                         \
+                                                                                                    \
+-- 
+2.51.0
+

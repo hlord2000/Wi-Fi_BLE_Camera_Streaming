@@ -1,0 +1,38 @@
+# Zephyr/NCS build output
+build/
+
+# Desktop app build output (except curated release binaries)
+streaming_app/build/
+
+# Runtime captures and transient files
+runtime/
+streaming_app/runtime/latest.jpg
+streaming_app/runtime/snapshot_*.jpg
+streaming_app/imgui.ini
+
+# Tool captures
+tools/last_capture.jpg
+tools/last_capture_raw.bin
+
+# Python envs and caches
+.venv/
+__pycache__/
+*.pyc
+
+# CMake/Ninja byproducts
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+build.ninja
+.ninja_deps
+.ninja_log
+
+# Editor/system files
+.DS_Store
+*.swp
+*.swo
+
+# Release artifacts are intentionally versioned
+!release/
+!release/**
