@@ -41,6 +41,9 @@ Notes:
 
 - The app only defines SPI plus chip select for the camera.
 - No dedicated camera reset, power-down, or interrupt GPIO is configured in this app.
+- The camera supply should be `3.3 V`.
+- In nRF Connect for Desktop, set the board power rail to `3.3 V` in Board Configurator
+  before bringing the camera up.
 - Power and ground still need to be wired to the camera module according to the module's
   electrical requirements. Those rails are not described in device tree because they are
   not MCU GPIO signals.
